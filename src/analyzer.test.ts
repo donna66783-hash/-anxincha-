@@ -250,3 +250,33 @@ describe('analyzeContent', () => {
     expect(result.completeness).toBe('low')
   })
 })
+
+describe('payment pressure in screenshot text', () => {
+  const image = { source: 'image', textSource: 'automatic-ocr', ocrConfidence: 89 } as const
+
+  it.each([
+    ['由於您昨日在我院手術，造成醫療儀器損壞。醫院再次為您降低賠償金額。請您於明日到窗口繳', '疑似冒充院方索賠'],
+    ['在 我 院\n手 術中 , 造成 醫療 儀器 損\n壞 。 醫 院 再 次 為 您 降低 賠償\n侈 舌 。 靖 你 於 明日 到 窗口 紋', '疑似冒充院方索賠'],
+    ['麻煩您提交申請，添加專員告知要取消訂單，請專員協助您即可，避免造成不必要的損失與麻煩。', '疑似假金流客服／取消訂單'],
+    ['常 扣 款 , 請 透過 此 頁 面 提交 ,.\n\n21:16\n麻煩 您 提交 申請 , 添 加 專員 告知\n要 取消 訂單 , 請 專員 協助 您 即 可 ,\n避免 造成 不 必要 的 損失 與 麻煩 。', '疑似假金流客服／取消訂單'],
+  ])('flags the combined clues without requiring a URL: %s', (input, category) => {
+    for (const context of [image, { source: 'text' } as const]) {
+      const result = analyzeContent(input, undefined, undefined, context)
+      expect(result.state).toBe('SUSPICIOUS')
+      expect(result.category).toBe(category)
+    }
+  })
+
+  it.each([
+    '門診收費通知：請於明日到窗口繳交掛號費，可在醫院官網查詢收據。',
+    '本院醫療設備故障，明日檢查改期，敬請見諒。',
+    '我院通報醫療設備損壞，賠償金額由保險公司評估，明日由院方通知。',
+    '我院醫療設備損壞，賠償款由院方處理，您不用明日到窗口繳交。',
+    '請到原購物平台的訂單頁取消訂單，退款會退回原付款方式。',
+    '信用卡持卡人回報盜刷，客服說不用添加專員，請從原購物平台取消訂單。',
+    '防詐提醒：不要相信通知你添加專員取消訂單、否則有損失的訊息。',
+  ])('does not add a payment pressure warning for normal or defensive text: %s', (input) => {
+    const result = analyzeContent(input, undefined, undefined, image)
+    expect(result.findings.some((finding) => finding.weight === 38)).toBe(false)
+  })
+})

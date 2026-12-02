@@ -228,6 +228,50 @@ function inspectTransactionBehavior(text: string, domains: string[]): { findings
   return { findings, category: findings.length ? '假物流／假買家交易導流' : undefined }
 }
 
+function inspectPaymentPressure(text: string): Array<Finding & { category: string }> {
+  const findings: Array<Finding & { category: string }> = []
+  // Keep the request and its reason close. Topic words alone are not evidence.
+  const cancelOrder = /(?:取消|撤銷|撤回).{0,10}(?:訂單|交易|扣款)/iu
+  const addAgent = /(?:新增|添加|加(?:入|好友)?).{0,8}(?:專員|客服|LINE|賴)|(?:轉到|改到).{0,10}(?:LINE|賴|私人客服)/iu
+  const disputeOrPressure = /(?:異常|不明|不認識|非本人).{0,10}(?:扣款|交易)|盜刷|(?:避免|否則|以免).{0,16}(?:損失|扣款)|(?:提交|送出).{0,6}申請.{0,12}(?:異常|扣款)/iu
+  for (const m of text.matchAll(new RegExp(addAgent.source, 'giu'))) {
+    const before = text.slice(Math.max(0, m.index - 20), m.index).split(/[。！？!?\n,，；;]/u).at(-1) ?? ''
+    if (/(?:不要|不用|不必|無須|毋須|不需|不會|不得|請勿|切勿)/u.test(before)) continue
+    const nearby = text.slice(Math.max(0, m.index - 105), m.index + m[0].length + 105).replace(/\s+/g, '')
+    if (cancelOrder.test(nearby) && disputeOrPressure.test(nearby)) {
+      findings.push({
+        title: '以取消訂單或扣款為由要求添加專員',
+        detail: '內容同時出現取消訂單、添加專員及扣款或損失壓力。請從原購物平台、金流服務或銀行的官方管道核對，不要透過訊息中的連結操作。',
+        weight: 38,
+        category: '疑似假金流客服／取消訂單',
+      })
+      break
+    }
+  }
+
+  const hospitalIncident = /(?:本院|我院|院方|醫院)[\s\S]{0,120}(?:醫療(?:儀器|器材|設備)|手術器材).{0,10}(?:損壞|壞損|故障|損毀)|(?:醫療(?:儀器|器材|設備)|手術器材).{0,10}(?:損壞|壞損|故障|損毀)[\s\S]{0,100}(?:本院|我院|院方|醫院)/iu
+  const compensation = /(?:賠償(?:金額|款|費用)|賠付|求償|(?:降低|調降|減少).{0,10}賠償)/iu
+  const deadline = /今天|今日|今晚|明天|明日|翌日|隔日|限期|限時|\d{1,2}\s*(?:小時|日|天)內/iu
+  const collectAtDeadline = new RegExp(`(?:${deadline.source}).{0,15}(?:到|至|前往|赴).{0,8}(?:窗口|櫃檯)|(?:${deadline.source}).{0,18}(?:繳|付款|匯款|支付|交款)`, 'giu')
+  for (const incident of text.matchAll(new RegExp(hospitalIncident.source, 'giu'))) {
+    const nearby = text.slice(Math.max(0, incident.index - 45), incident.index + incident[0].length + 155).replace(/\s+/g, '')
+    const hasActiveCollection = [...nearby.matchAll(collectAtDeadline)].some((match) => {
+      const prefix = nearby.slice(Math.max(0, match.index - 10), match.index).split(/[。！？!?,，；;]/u).at(-1) ?? ''
+      return !/(?:不用|不必|無須|毋須|不需|不會|不得|請勿|切勿)/u.test(prefix + match[0])
+    })
+    if (compensation.test(nearby) && hasActiveCollection) {
+      findings.push({
+        title: '以醫療設備受損為由限期要求賠償',
+        detail: '訊息把醫療設備受損、賠償與短期繳費要求連在一起。這不是一般掛號或診療費通知，請先自行致電院方公開總機查證。',
+        weight: 38,
+        category: '疑似冒充院方索賠',
+      })
+      break
+    }
+  }
+  return findings
+}
+
 function inspectUrl(raw: string): Finding[] {
   const match = raw.match(/https?:\/\/[^\s<>'\"]+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?[^\s<>'\"]*/i)
   if (!match) return []
@@ -291,6 +335,8 @@ export function analyzeContent(
   findings.push(...inspectUrl(text))
   const transactionBehavior = inspectTransactionBehavior(text, database.searchedDomains)
   findings.push(...transactionBehavior.findings)
+  const paymentPressure = educationalWarning && !directRiskInstruction ? [] : inspectPaymentPressure(text)
+  findings.push(...paymentPressure.map(({ category: _category, ...finding }) => finding))
   findings.push(...database.matches.slice(0, 3).map((match) => ({
     title: `政府歷史紀錄命中：${match.domain}`,
     detail: `此網域曾出現在${match.sources.map((source) => source.name).join('、')}。資料類型：${match.category}${match.lastSeen ? `；來源記錄日期：${match.lastSeen}` : '；來源記錄日期未知'}。這是歷史紀錄，不代表目前仍由詐騙者使用。`,
@@ -380,6 +426,7 @@ export function analyzeContent(
   }, {})
   const category = database.matches[0]?.category
     ?? community.matches[0]?.category
+    ?? paymentPressure[0]?.category
     ?? semantic.matches[0]?.category
     ?? transactionBehavior.category
     ?? Object.entries(categoryCounts).sort((a, b) => b[1] - a[1])[0]?.[0]
